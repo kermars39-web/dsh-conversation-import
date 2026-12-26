@@ -205,7 +205,6 @@ async function writeState(env, state) {
 
 async function recentThreads(env, res) {
   const state = await readState(env);
-  const files = await indexRolloutFiles(env.codexHome);
   const index = await readSessionIndex(env.codexHome);
   // Automation threads reuse one title hundreds of times; they are noise in a
   // picker meant for conversations a person would open.
@@ -215,16 +214,20 @@ async function recentThreads(env, res) {
     if (!title) continue;
     titleCounts.set(title, (titleCounts.get(title) || 0) + 1);
   }
+  // Capture paths in traversal order. Only the visible entries (and their
+  // duplicates) need timestamps; a missing file must not take up a slot.
+  const files = await indexRolloutFiles(env.codexHome, new Set(index.map(entry => entry.id)));
   const threads = [];
   const seen = new Set();
   for (const entry of index) {
     if (!entry.id || seen.has(entry.id)) continue;
-    const file = files.get(entry.id);
-    if (!file) continue;
+    const candidates = files.get(entry.id);
+    if (!candidates) continue;
     const title = typeof entry.thread_name === 'string' ? entry.thread_name.trim() : '';
     if (title && (titleCounts.get(title) || 0) >= 25) continue;
     if (!title && !entry.updated_at) continue;
     seen.add(entry.id);
+    const file = await newestRollout(candidates);
     threads.push({
       threadId: entry.id,
       title: entry.thread_name || `对话 ${entry.id.slice(0, 8)}`,
@@ -257,8 +260,9 @@ async function readSessionIndex(codexHome) {
   }
 }
 
-async function indexRolloutFiles(codexHome) {
+async function indexRolloutFiles(codexHome, wanted) {
   const files = new Map();
+  if (!wanted.size) return files;
   const walk = async (dir, depth) => {
     let entries;
     try {
@@ -274,20 +278,30 @@ async function indexRolloutFiles(codexHome) {
       }
       const match = entry.name.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
       if (!match) continue;
-      let mtime = 0;
-      try {
-        mtime = (await fsp.stat(full)).mtimeMs;
-      } catch {
-        /* ignore */
-      }
       const id = match[1].toLowerCase();
-      const previous = files.get(id);
-      if (!previous || mtime > previous.mtime) files.set(id, { file: full, mtime });
+      if (!wanted.has(id)) continue;
+      const candidates = files.get(id);
+      if (candidates) candidates.push(full);
+      else files.set(id, [full]);
     }
   };
   await walk(path.join(codexHome, 'sessions'), 4);
   await walk(path.join(codexHome, 'archived_sessions'), 1);
   return files;
+}
+
+async function newestRollout(candidates) {
+  let newest;
+  for (const file of candidates) {
+    let mtime = 0;
+    try {
+      mtime = (await fsp.stat(file)).mtimeMs;
+    } catch {
+      // Same fallback as before for a file removed during the scan.
+    }
+    if (!newest || mtime > newest.mtime) newest = { file, mtime };
+  }
+  return newest;
 }
 
 async function listImports(env, res) {
