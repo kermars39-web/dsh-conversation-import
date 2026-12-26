@@ -5,6 +5,7 @@
  * Harness session log under the original working directory, and exposes a
  * tiny same-origin JSON endpoint for the sidebar panel.
  */
+import { createReadStream } from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -1599,6 +1600,27 @@ async function performImport(ctx, env, body) {
 
 const cwdCache = new Map();
 
+// The picker needs only the start of session_meta, even for large archives.
+// Import and preview still decode and validate the full rollout.
+async function compressedHead(file) {
+  const decoder = zlib.createZstdDecompress({ chunkSize: 16384 });
+  decoder.setEncoding('utf8');
+  const source = createReadStream(file, { highWaterMark: 16384 });
+  source.on('error', error => decoder.destroy(error));
+  let head = '';
+  try {
+    source.pipe(decoder);
+    for await (const chunk of decoder) {
+      head += chunk;
+      if (head.length >= 16384) break;
+    }
+    return head.slice(0, 16384);
+  } finally {
+    source.destroy();
+    decoder.destroy();
+  }
+}
+
 async function readRolloutCwd(fileEntry) {
   if (!fileEntry || !fileEntry.file) return null;
   const cached = cwdCache.get(fileEntry.file);
@@ -1614,6 +1636,8 @@ async function readRolloutCwd(fileEntry) {
       } finally {
         await handle.close();
       }
+    } else if (/\.zstd?$/.test(fileEntry.file) && typeof zlib.createZstdDecompress === 'function') {
+      head = await compressedHead(fileEntry.file);
     } else {
       head = (await readRolloutText(fileEntry.file)).slice(0, 16384);
     }
@@ -2207,6 +2231,7 @@ export const __testing = {
   buildEvents,
   locateRollout,
   readRolloutText,
+  readRolloutCwd,
   loadThread,
   readThreadTitle,
   ROUTE_PREFIX,
