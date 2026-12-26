@@ -33,8 +33,8 @@ export function apply(ctx) {
     codexHome: path.join(os.homedir(), '.codex'),
     stateFile: path.join(os.homedir(), '.dsh', 'codex-importer', 'imports.json'),
   };
-  const handler = (req, res) => {
-    handleRequest(ctx, env, req, res).catch((error) => {
+  const handler = (req, res, peer) => {
+    handleRequest(ctx, env, req, res, peer).catch((error) => {
       try {
         sendJson(res, error?.status || 500, {
           ok: false,
@@ -76,7 +76,7 @@ function installRoute(ctx, handler) {
     const webServer = scope?.webServer || scope?.get?.('webServer');
     if (!webServer) return;
     scope.effect(() =>
-      webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, handler }),
+      webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, auth: 'required', handler }),
     );
   };
   if (typeof ctx.inject === 'function') {
@@ -88,12 +88,12 @@ function installRoute(ctx, handler) {
     }
   }
   const webServer = ctx.get('webServer');
-  if (webServer) ctx.effect(() => webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, handler }));
+  if (webServer) ctx.effect(() => webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, auth: 'required', handler }));
 }
 
 /* ------------------------------------------------------------------ HTTP --- */
 
-async function handleRequest(ctx, env, req, res) {
+async function handleRequest(ctx, env, req, res, peer) {
   const url = new URL(req.url || ROUTE_PREFIX, 'http://localhost');
   const route = url.pathname.startsWith(ROUTE_PREFIX)
     ? url.pathname.slice(ROUTE_PREFIX.length) || '/'
@@ -102,7 +102,7 @@ async function handleRequest(ctx, env, req, res) {
   // This route can read local conversations and write Sessions, so it must sit
   // behind Connection's Host/Origin and browser-credential admission instead of
   // trusting any local HTTP caller. A missing admission service fails closed.
-  const rejected = connectionRejection(ctx, req);
+  const rejected = connectionRejection(ctx, req, peer);
   if (rejected) {
     sendJson(res, rejected.status, { ok: false, error: { message: rejected.message } });
     return;
@@ -126,13 +126,26 @@ async function handleRequest(ctx, env, req, res) {
   sendJson(res, 404, { ok: false, error: { message: `未知接口 ${route}` } });
 }
 
-function connectionRejection(ctx, req) {
+function connectionRejection(ctx, req, peer) {
   let connection = null;
   try {
     connection = ctx.get('connection');
   } catch {
     connection = null;
   }
+  // DSH 0.3 admits Host/Origin and credentials before dispatch. Only the
+  // Peer supplied by WebServer may identify the caller. Never infer it from
+  // request headers, and never fall back to legacy admission for a missing Peer.
+  if (typeof connection?.admit === 'function' || peer !== undefined) {
+    if (typeof connection?.admit !== 'function' || peer?.signal?.aborted !== false) {
+      return { status: 503, message: '拒绝访问：连接准入状态不可用' };
+    }
+    if (peer.principal?.kind !== 'owner') {
+      return { status: 403, message: '拒绝访问：仅限宿主所有者' };
+    }
+    return null;
+  }
+  // DSH 0.2 checks admission in the route handler.
   if (!connection || typeof connection.requestRejection !== 'function') {
     return { status: 503, message: '拒绝访问：连接准入服务不可用' };
   }
@@ -144,6 +157,7 @@ function connectionRejection(ctx, req) {
   }
   if (rejection === 401) return { status: 401, message: '拒绝访问：未经认证的请求' };
   if (rejection === 403) return { status: 403, message: '拒绝访问：来源校验未通过' };
+  if (rejection != null) return { status: 503, message: '拒绝访问：连接准入检查失败' };
   return null;
 }
 

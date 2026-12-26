@@ -22,13 +22,14 @@ timestamps reconstructed — and keep it updated with an optional auto-sync.
 
 ## Requirements
 
-- DeepSeek Harness desktop `0.2.1-rc.5` or later (`<0.3.0`).
+- DeepSeek Harness desktop `0.2.1-rc.5` or later (`<0.4.0`; verified loading on `0.3.0-rc.4`).
 - Local Codex data under `~/.codex` (the thread you want to import must exist on this machine).
 - macOS / Linux. Compressed rollouts use Node's zstd support with a `zstd` CLI fallback.
 
 ## Install
 
-Plugin market: pending review. Until then, install from source:
+Download [the v0.1.10 package](https://github.com/kermars39-web/dsh-conversation-import/releases/download/v0.1.10/dsh-conversation-import-0.1.10.tgz).
+Extract it, then select the extracted `package` directory in Plugin Manager. To use a source checkout instead, run
 
 ```text
 plugin_manager install_bundle  target=<absolute path to this repository>
@@ -54,9 +55,9 @@ Restart or reload the page after installing; the entry appears under the sidebar
    `response_item` records.
 2. Turns with no user prompt (ambient UI state or self-triggered) are folded into the previous turn;
    only finished turns are imported so the tail can be synced once it completes.
-3. Codex tool items are mapped to Harness tools (`CommandExecution` → `bash`, `FileChange(add)` →
-   `write`, `FileChange(update)` → `edit`, `web.search` → `web_search` / `web_fetch`). MCP calls,
-   sub-agent traffic, images and encrypted reasoning are skipped.
+3. The importer maps supported tools to native events. It can include completed MCP calls,
+   their arguments and text results. Supported user images and screenshots from ImageView tools
+   are stored in the local Harness attachment store. Review sensitive conversations before importing.
 4. The Host half writes a native session log through `ctx.sessionPersistence` (append-only, chunked),
    reads it back to verify the format, then attaches the Session to the workspace for the original
    directory.
@@ -78,14 +79,10 @@ Restart or reload the page after installing; the entry appears under the sidebar
 
 ## Security & privacy
 
-- The panel talks to its Host half through a same-origin HTTP route that is gated by Connection
-  admission (`ctx.connection.requestRejection`): the request must pass the Host/Origin check and carry
-  the authenticated browser credential, exactly like the app's own `/api` traffic. The route fails
-  closed with `503` when the admission service is unavailable, and answers `401`/`403` as Connection
-  decides.
-- Reads only `~/.codex` rollout metadata/content for the thread you ask for.
-- Writes only Harness Sessions and plugin state (`~/.dsh/codex-importer/imports.json`).
-- Nothing is uploaded anywhere.
+- DSH 0.3 checks the request origin and credentials in WebServer. The importer accepts only a live owner identity supplied by the host. DSH 0.2 continues to check requests through `ctx.connection.requestRejection`. Missing admission services fail closed.
+- The recent picker scans local rollout paths and the session index. It checks timestamps for visible candidates and their duplicates, then reads directory hints for up to 12 results. With native zstd streaming, the picker looks for the directory hint in the first 16,384 UTF-16 code units of decoded text. Import and sync still read the selected conversation.
+- An import writes a local Harness Session, stores supported images through Harness, links the Session to its workspace when possible, and updates plugin state in `~/.dsh/codex-importer/imports.json`.
+- The importer works locally. Continuing an imported Session with a model is a separate action governed by your Harness settings.
 - The optional “hide external tool names” switch rewrites visible message text only; tool arguments
   and outputs keep the original content.
 
@@ -99,17 +96,16 @@ Restart or reload the page after installing; the entry appears under the sidebar
   content; attachments are content-addressed, so repeated views share one object. Conversations imported
   before this feature should be re-imported (再导入一份) to get their attachments.
 - Threads split across several rollout files use the newest segment; multi-segment merging is planned.
-- An already-open Session does not stream appended turns; reopen it or refresh the list to see them.
+- Sync waits for an active generation to finish before appending new turns to an open Session.
 - Windows is untested.
 
 ## 中文说明
 
-把本机的 Codex 对话按原始工作目录导入为 DeepSeek Harness 会话：左侧栏「更多 → 导入」，粘贴对话
-深度链接或从「最近的对话」中点选；导入后可在 Harness 里继续对话、查看工具调用与完整上下文，并可
-开启自动同步（每 60 秒检查一次源对话，只追加已完成的轮次；在本地继续聊过的会话会自动暂停同步）。
+在左侧栏选择「更多 → 导入」，粘贴 Codex 对话链接，或从最近会话里选择一条。插件按原工作目录关联本地 Harness 会话。源对话保持不变，多段记录只读取最新一段。
 
-导入是快照；源对话不会回写；图片与多段 rollout 尚未支持；打开中的会话需重新打开才能看到追加内容。
-数据只在本机读写（`~/.codex` → Harness 会话），不上传任何内容。
+导入时，支持的用户图片和 ImageView 截图会保存到 Harness 本地附件库。部分已完成的 MCP 调用会带入参数和文本结果。导入前请核对敏感内容。继续使用模型对话时，数据处理遵循你的 Harness 配置。
+
+开启自动同步后，插件每 60 秒检查一次，只追加已完成的轮次。已打开的会话可以直接看到追加内容。回答生成期间会等待下一次检查。若在 Harness 里继续了对话，该会话的同步会暂停。
 
 ## License
 
